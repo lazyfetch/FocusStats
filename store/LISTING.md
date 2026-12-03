@@ -70,3 +70,12 @@ No host permissions, content scripts or remote code are used.
 3. Load the unpacked folder in Chrome once more: fresh install, import, browse, check live tracking and the hourly refresh.
 4. Upload `dist/focusstats.zip` in the Developer Dashboard (one-time $5 registration fee if you don't have an account).
 5. Paste the text above, upload screenshots, add the privacy URL, submit for review. The `history` permission usually triggers a closer review, so the justification above matters.
+
+## Additional fields (Store listing tab)
+- **Official URL:** leave empty. It only lists domains verified in Google Search Console, and you don't need one.
+- **Homepage URL:** `https://github.com/lazyfetch/FocusStats`
+- **Support URL:** `https://github.com/lazyfetch/FocusStats/issues` (enable Issues in the repo settings; the repo must be public)
+- **Mature content:** No.
+- **Description:** paste the contents of `store/DESCRIPTION.txt` (plain text, about 2,700 of the 16,000 characters).
+- **Small promo tile:** `store/promo-tile-440x280.png` (440x280, 24-bit PNG, no transparency).
+- **Store icon:** `icons/icon128.png` (128x128).

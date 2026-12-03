@@ -1,0 +1,45 @@
+Ever wonder where your browsing time actually goes? FocusStats turns your Chrome activity into clear, personal insights, like a fitness tracker for your browser.
+
+Everything stays on your computer. No account, no ads, no tracking, no data ever leaves your browser.
+
+WHAT YOU GET
+
+• Your story at a glance
+See how much of the year your current pace adds up to, your daily average, and the site that takes the biggest share of your time.
+
+• Where the time goes
+Your sites grouped by type (video, social, work, coding, news and more) with time and share for each, so you can see what really fills your day.
+
+• Insights that are about you
+Do your work hours stay work? How do your mornings start? Which sites do you check again and again? What would cutting back on your biggest time sink give you back? FocusStats points out habits and routines you may not have noticed.
+
+• Calendar view
+Hours for every day in one picture. Hover any day for the exact number.
+
+• Rings and a 7-day forecast
+See how focused your sessions are, how much time goes to work-type sites, how steady your days are, and where next week is heading based on your own weekday patterns.
+
+• Light and dark mode
+Dark by default, one click to switch.
+
+START WITH YOUR PAST BROWSING
+
+Optionally import your existing Chrome history so your stats begin with the past months instead of from zero. FocusStats always asks first, in plain words, and you can remove the imported data at any time. Chrome does not record time spent on a page, so imported time is estimated and marked with ~. Anything FocusStats measures live is exact.
+
+PRIVATE BY DESIGN
+
+• All data is stored locally on your device
+• Reads only page addresses, titles and visit times. Never page contents, passwords or anything you type
+• No network requests, no analytics, no remote code
+• Pause tracking any time and list sites to ignore
+• Export your data as JSON or CSV, or delete everything in one click
+
+WHY THESE PERMISSIONS
+
+• History: to optionally import your past browsing, only after you confirm
+• Tabs: to know which site you are on so time goes to the right place
+• Idle: so time away from the computer isn't counted
+• Alarms: to save progress and refresh locally in the background
+• Unlimited storage: to keep months of statistics on your device
+
+Your data is yours. Install, browse as usual, and open FocusStats from the toolbar icon to see your habits.
