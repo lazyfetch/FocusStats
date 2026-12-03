@@ -1,3 +1,4 @@
+import { isLongStayDomain } from "../shared/categories.js";
 import {
   clampTitle,
   domainFromUrl,
@@ -68,17 +69,23 @@ export function estimateDwellScenarios(
   return sorted.map((visit, index) => {
     const next = sorted[index + 1];
     const terminal = !next;
+    // Streaming, music and games routinely mean one long uninterrupted page,
+    // so a short gap-cap would badly undercount them. Widen caps for those.
+    const longStay = visit.domain ? isLongStayDomain(visit.domain) : false;
+    const lowCap = longStay ? Math.max(lowCapMs, 5 * 60000) : lowCapMs;
+    const modCap = longStay ? Math.max(moderateCapMs, 20 * 60000) : moderateCapMs;
+    const libCap = longStay ? Math.max(liberalCapMs, 45 * 60000) : liberalCapMs;
     const gap = terminal ? null : Math.max(0, next.visitTime - visit.visitTime);
-    const low = terminal ? null : Math.min(gap, lowCapMs);
-    const moderate = terminal ? null : Math.min(gap, moderateCapMs);
+    const low = terminal ? null : Math.min(gap, lowCap);
+    const moderate = terminal ? null : Math.min(gap, modCap);
     const liberal = terminal
-      ? Math.min(terminalMs, liberalCapMs)
-      : Math.min(gap, liberalCapMs);
+      ? Math.min(terminalMs, libCap)
+      : Math.min(gap, libCap);
     const intervalQuality = terminal
       ? 0
-      : gap <= moderateCapMs
+      : gap <= modCap
       ? 1
-      : gap <= liberalCapMs
+      : gap <= libCap
       ? 0.6
       : 0.25;
 
@@ -301,6 +308,8 @@ export function buildHistoryRecords(rawVisits, options = {}) {
       terminal: item.terminal,
       durationKnown: item.durationKnown,
       dwellMs: moderate,
+      dwellLowMs: item.dwell.low,
+      dwellLiberalMs: item.dwell.liberal,
       confidence,
       dedupe: item.dedupe,
       duplicateOf: item.duplicateOf,

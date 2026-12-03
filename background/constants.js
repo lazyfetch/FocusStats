@@ -6,5 +6,6 @@ export const DEFAULT_SETTINGS = {
   sessionGapMinutes: 5,
   excludedDomains: [],
   retentionDays: 0,
-  paused: false
+  paused: false,
+  historyImportDays: 365
 };

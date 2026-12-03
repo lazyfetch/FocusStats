@@ -23,6 +23,9 @@ import {
   saveTrackerState
 } from "../shared/db.js";
 import { clampTitle, localDateKey, normalizeUrl } from "./stats.js";
+import { getImportStats, syncHistory } from "./history-sync.js";
+
+const ALARM_HISTORY_SYNC = "focusstats-history-sync";
 
 let settings = { ...DEFAULT_SETTINGS };
 let state = createState();
@@ -462,6 +465,40 @@ async function openDashboard() {
   await chrome.tabs.create({ url });
 }
 
+// History sync runs outside the tracker queue so a long import never delays
+// live tracking. It is guarded by a Web Lock shared with the dashboard.
+async function autoSyncHistory({ force = false } = {}) {
+  await ready;
+  const previous = await getImportStats();
+  // Never read history until the user has opted in through the dashboard.
+  if (!previous && !force) return;
+  if (!force && previous && Date.now() - (previous.at || 0) < 10 * 60000) return;
+  try {
+    await syncHistory({
+      mode: previous ? "incremental" : "full",
+      days: settings.historyImportDays || 365,
+      settings
+    });
+  } catch (err) {
+    console.error("[FocusStats] history sync failed", err);
+  }
+}
+
+async function ensureHistoryAlarm() {
+  const existing = await chrome.alarms.get(ALARM_HISTORY_SYNC);
+  if (!existing) {
+    await chrome.alarms.create(ALARM_HISTORY_SYNC, {
+      periodInMinutes: 60,
+      delayInMinutes: 5
+    });
+  }
+}
+
+chrome.runtime.onStartup.addListener(() => {
+  ensureHistoryAlarm().catch(() => {});
+  autoSyncHistory();
+});
+
 chrome.runtime.onStartup.addListener(() =>
   handle(async () => {
     await finalizeStaleState();
@@ -475,6 +512,14 @@ chrome.runtime.onStartup.addListener(() =>
     await reconcile({ force: false });
   })
 );
+
+chrome.runtime.onInstalled.addListener((details) => {
+  ensureHistoryAlarm().catch(() => {});
+  // First run: open the dashboard, which offers the history import.
+  if (details && details.reason === "install") {
+    openDashboard().catch((err) => console.error("[FocusStats]", err));
+  }
+});
 
 chrome.runtime.onInstalled.addListener(() =>
   handle(async () => {
@@ -519,6 +564,10 @@ chrome.idle.onStateChanged.addListener((idleState) =>
 );
 
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === ALARM_HISTORY_SYNC) {
+    autoSyncHistory();
+    return;
+  }
   if (alarm.name !== ALARM_CHECKPOINT) return;
   handle(handleAlarm);
 });
@@ -551,6 +600,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         await reconcile({ force: true });
       }
     })
+      .then(() => sendResponse({ ok: true }))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+
+  if (message.type === "FOCUSSTATS_SYNC_HISTORY") {
+    autoSyncHistory({ force: true })
       .then(() => sendResponse({ ok: true }))
       .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;

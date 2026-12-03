@@ -29,6 +29,15 @@ no analytics, no network requests.
   optional raw-data retention, history import window, and an include-history
   toggle.
 
+## Automatic history sync and insights
+
+- **Opt-in import.** On install the dashboard opens and offers to import Chrome history (up to a year). Nothing is read until the user clicks Import in a plain-language dialog. After that it re-syncs incrementally on browser start and hourly; older imported data is kept even after Chrome expires it.
+- **No silent truncation.** History queries that return a full page are split in half until complete.
+- **Gap bridging.** Visit timestamps are real, so timing insights (sleep window, habit loops, chains) work from day one. Durations are estimated; streaming, music and games get wider dwell caps. Insight cards are tagged "From visit timestamps" or "Uses estimated time".
+- **Insights tab** (`shared/insights.js`): three plain-language stats (unbroken focus, site hopping, this week vs usual), a ranked feed of personal insights (work-hours leakage, how mornings start, compulsive checking, what cutting back would free up), a weekday-seasonal 7-day forecast with a backtest, k-means day types and outlier days.
+- **Habits tab**: habit loops, time-of-day sites, A to B chains, navigation intent, session-length histogram, rabbit holes, site momentum.
+- **Charts**: donut by category, line trend with moving average, weekly stacked mix, 24h radial clock, weekday averages, overnight offline window.
+
 ## Privacy
 
 - All data is stored in the extension's local IndexedDB (`focusstats`).

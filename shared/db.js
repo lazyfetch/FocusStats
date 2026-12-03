@@ -343,11 +343,30 @@ export async function clearHistoryData() {
   await done;
 }
 
+function deleteWhere(store, predicate) {
+  return new Promise((resolve, reject) => {
+    const req = store.openCursor();
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return resolve();
+      if (predicate(cursor.value)) cursor.delete();
+      cursor.continue();
+    };
+  });
+}
+
+/**
+ * Replace imported history. With `keepBefore` ({ ms, date }) only records at or
+ * after that point are replaced, so older imported data (which Chrome may have
+ * already expired) survives an incremental re-sync.
+ */
 export async function replaceHistoryData({
   visits = [],
   sessions = [],
   daily = [],
-  stats = null
+  stats = null,
+  keepBefore = null
 } = {}) {
   const db = await openDB();
   const names = [
@@ -362,9 +381,17 @@ export async function replaceHistoryData({
   const visitStore = tx.objectStore(STORES.historyVisits);
   const sessionStore = tx.objectStore(STORES.historySessions);
   const dailyStore = tx.objectStore(STORES.historyDaily);
-  visitStore.clear();
-  sessionStore.clear();
-  dailyStore.clear();
+  if (keepBefore) {
+    await Promise.all([
+      deleteWhere(visitStore, (v) => (v.startedAt ?? 0) >= keepBefore.ms),
+      deleteWhere(sessionStore, (s) => (s.startedAt ?? 0) >= keepBefore.ms),
+      deleteWhere(dailyStore, (r) => (r.date ?? "") >= keepBefore.date)
+    ]);
+  } else {
+    visitStore.clear();
+    sessionStore.clear();
+    dailyStore.clear();
+  }
 
   for (const visit of visits) visitStore.put(visit);
   for (const session of sessions) sessionStore.put(session);

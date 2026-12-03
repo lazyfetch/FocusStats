@@ -47,13 +47,32 @@ import {
   startOfWeek
 } from "../shared/format.js";
 import {
-  heatColor,
   renderBars,
   renderColumns,
+  renderDonut,
   renderForecast,
-  renderHeatmap,
+  renderCalendar,
+  renderLineChart,
+  renderRing,
+  resetChartTheme,
+  renderSleepChart,
   renderSparkline
 } from "./charts.js";
+import {
+  buildInsights,
+  clockLabel,
+  hourLabel
+} from "../shared/insights.js";
+import { categorize, categoryMeta } from "../shared/categories.js";
+import {
+  getAllHistoryVisits as dbGetAllHistoryVisits,
+  getAllSessions as dbGetAllSessions
+} from "../shared/db.js";
+import {
+  getSyncStatus,
+  historyAvailable,
+  SYNC_STALE_MS
+} from "./history-import.js";
 
 const DEFAULT_SETTINGS = {
   idleSeconds: 60,
@@ -62,7 +81,7 @@ const DEFAULT_SETTINGS = {
   retentionDays: 0,
   paused: false,
   includeHistory: true,
-  historyImportDays: 90
+  historyImportDays: 365
 };
 
 const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -71,8 +90,9 @@ const VIEW_META = {
   overview: { number: "01", title: "Overview" },
   sites: { number: "02", title: "Sites" },
   rhythm: { number: "03", title: "Rhythm" },
-  patterns: { number: "04", title: "Patterns" },
-  settings: { number: "05", title: "Settings & data" }
+  insights: { number: "04", title: "Insights" },
+  habits: { number: "05", title: "Habits" },
+  settings: { number: "06", title: "Settings & data" }
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -102,6 +122,9 @@ const state = {
   siteFilter: "",
   siteSort: "time",
   importing: false,
+  syncing: false,
+  insights: null,
+  insightsStamp: 0,
   loading: false
 };
 
@@ -117,6 +140,22 @@ function cardHtml(card) {
   )}</div><div class="value">${escapeHtml(card.value)}</div><div class="hint">${escapeHtml(
     card.hint
   )}</div></div>`;
+}
+
+function applyTheme(theme, persist = true) {
+  document.documentElement.dataset.theme = theme;
+  if (persist) {
+    try {
+      localStorage.setItem("focusstats-theme", theme);
+    } catch {}
+  }
+  const next = theme === "light" ? "dark" : "light";
+  const button = $("#theme-toggle");
+  if (button) {
+    button.title = `Switch to ${next} mode`;
+    button.setAttribute("aria-label", `Switch to ${next} mode`);
+  }
+  resetChartTheme();
 }
 
 async function init() {
@@ -135,16 +174,23 @@ async function init() {
   $("#custom-start").value = state.customStart;
   $("#custom-end").value = state.customEnd;
 
+  applyTheme(document.documentElement.dataset.theme === "light" ? "light" : "dark", false);
+  $("#theme-toggle").addEventListener("click", () => {
+    applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+    renderAll();
+  });
+
   bindEvents();
   fillSettingsForm();
   syncHistoryControls();
   renderHistoryPanel();
   await refresh();
   updateStorageUsage();
+  startHistorySync();
 }
 
 function bindEvents() {
-  $$(".nav button").forEach((button) => {
+  $$(".nav button[data-view]").forEach((button) => {
     button.addEventListener("click", () => setView(button.dataset.view));
   });
 
@@ -155,6 +201,18 @@ function bindEvents() {
   document.addEventListener("click", (event) => {
     const button = event.target.closest("[data-goto]");
     if (button) setView(button.dataset.goto);
+  });
+
+  const home = $("#brand-home");
+  home.addEventListener("click", () => setView("overview"));
+  home.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      setView("overview");
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (event.target.closest("[data-import]")) openImportDialog();
   });
 
   $("#range-select").addEventListener("change", onRangeChange);
@@ -185,7 +243,7 @@ function bindEvents() {
   $("#clear-raw").addEventListener("click", clearRaw);
   $("#clear-all").addEventListener("click", clearAll);
 
-  $("#sites-body").addEventListener("click", onSitesClick);
+  $("#sites-groups").addEventListener("click", onSitesClick);
   $("#modal-root").addEventListener("click", onModalClick);
 
   document.addEventListener("keydown", (event) => {
@@ -200,7 +258,7 @@ function bindEvents() {
 
 function setView(view) {
   state.view = view;
-  $$(".nav button").forEach((button) => {
+  $$(".nav button[data-view]").forEach((button) => {
     const active = button.dataset.view === view;
     button.classList.toggle("active", active);
     if (active) button.setAttribute("aria-current", "page");
@@ -220,7 +278,9 @@ function setView(view) {
     renderHistoryPanel();
     updateStorageUsage();
   }
-  if (view === "patterns") renderPatterns();
+  if (view === "insights" || view === "habits" || view === "rhythm") {
+    renderInsightViews();
+  }
 }
 
 function onRangeChange(event) {
@@ -493,10 +553,11 @@ function updateProvenance() {
 }
 
 function renderAll() {
+  updateImportCta();
   renderOverview();
   renderSites();
   renderRhythm();
-  renderPatterns();
+  renderInsightViews();
 }
 
 function aggregateByDomain(rows) {
@@ -537,129 +598,6 @@ function dateSeries(range, rows) {
   }
 
   return out;
-}
-
-function heatmapMatrix(rows) {
-  const matrix = Array.from({ length: 7 }, () => new Array(24).fill(0));
-  for (const row of rows) {
-    const weekday = dateKeyToDate(row.date).getDay();
-    for (let hour = 0; hour < 24; hour += 1) {
-      matrix[weekday][hour] += row.hours?.[hour] || 0;
-    }
-  }
-  return matrix;
-}
-
-function weekdayTotals(rows) {
-  const totals = new Array(7).fill(0);
-  for (const row of rows) {
-    const weekday = dateKeyToDate(row.date).getDay();
-    totals[weekday] += row.seconds || 0;
-  }
-  return totals;
-}
-
-function hourTotals(rows) {
-  const totals = new Array(24).fill(0);
-  for (const row of rows) {
-    for (let hour = 0; hour < 24; hour += 1) {
-      totals[hour] += row.hours?.[hour] || 0;
-    }
-  }
-  return totals;
-}
-
-function busiestWindow(hours, width = 3) {
-  let bestStart = 0;
-  let best = 0;
-  for (let start = 0; start < 24; start += 1) {
-    let total = 0;
-    for (let offset = 0; offset < width; offset += 1) {
-      total += hours[(start + offset) % 24] || 0;
-    }
-    if (total > best) {
-      best = total;
-      bestStart = start;
-    }
-  }
-  return { start: bestStart, end: (bestStart + width) % 24, value: best };
-}
-
-function mean(values) {
-  if (!values.length) return 0;
-  return values.reduce((sum, value) => sum + value, 0) / values.length;
-}
-
-function combinedHistory() {
-  const map = new Map();
-  for (const row of [...state.livePrevDaily, ...state.liveDaily]) {
-    map.set(row.date, (map.get(row.date) || 0) + (row.seconds || 0));
-  }
-  const todayKey = localDateKey(Date.now());
-  return [...map.entries()]
-    .filter(([date]) => date < todayKey)
-    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
-    .slice(-28)
-    .map(([date, seconds]) => ({ date, seconds }));
-}
-
-function forecastNext(history, horizon = 7) {
-  const n = history.length;
-  if (n < 5) return null;
-
-  const values = history.map((entry) => entry.seconds);
-  const meanY = mean(values);
-  const meanX = (n - 1) / 2;
-  let numerator = 0;
-  let denominator = 0;
-  for (let i = 0; i < n; i += 1) {
-    numerator += (i - meanX) * (values[i] - meanY);
-    denominator += (i - meanX) ** 2;
-  }
-  const slope = denominator ? numerator / denominator : 0;
-  const intercept = meanY - slope * meanX;
-  const trendAt = (index) => Math.max(0, intercept + slope * index);
-
-  const factors = new Array(7).fill(0);
-  const counts = new Array(7).fill(0);
-  for (let i = 0; i < n; i += 1) {
-    const weekday = dateKeyToDate(history[i].date).getDay();
-    const trend = trendAt(i) || 1;
-    factors[weekday] += values[i] / trend;
-    counts[weekday] += 1;
-  }
-  const raw = factors.map((sum, weekday) =>
-    counts[weekday] ? sum / counts[weekday] : 1
-  );
-  const factorMean = mean(raw) || 1;
-  const seasonal = raw.map((value) => value / factorMean);
-
-  let residual = 0;
-  for (let i = 0; i < n; i += 1) {
-    const weekday = dateKeyToDate(history[i].date).getDay();
-    const predicted = trendAt(i) * seasonal[weekday];
-    residual += (values[i] - predicted) ** 2;
-  }
-  const sigma = Math.sqrt(residual / Math.max(1, n - 2));
-
-  const last = dateKeyToDate(history[n - 1].date);
-  const points = [];
-  for (let step = 1; step <= horizon; step += 1) {
-    const date = new Date(last);
-    date.setDate(date.getDate() + step);
-    const index = n - 1 + step;
-    const weekday = date.getDay();
-    const center = Math.max(0, trendAt(index) * seasonal[weekday]);
-    const spread = 1.28 * sigma * Math.sqrt(1 + step / 7);
-    points.push({
-      date: localDateKey(date.getTime()),
-      value: center,
-      low: Math.max(0, center - spread),
-      high: center + spread
-    });
-  }
-
-  return { points, slope, sigma };
 }
 
 function domainSecondsMap(rows) {
@@ -709,49 +647,47 @@ function renderOverview() {
   const lede = $("#overview-lede");
   if (lede) {
     if (total <= 0) {
-      const cta = state.historyMeta
-        ? "Browse for a minute and the ledger will fill in."
-        : 'Nothing recorded in this range yet. <button type="button" class="text-link" data-goto="settings">Import Chrome history</button> to reconstruct earlier browsing.';
-      lede.innerHTML = `<p class="lede-line lede-quiet">${cta}</p>`;
+      lede.innerHTML = `<p class="lede-line lede-quiet">${
+        state.syncing
+          ? "Reading your Chrome history… your story appears here in a moment."
+          : state.historyMeta
+          ? "Nothing in this range. Try a wider range, or browse for a minute."
+          : ""
+      }</p>`;
     } else {
-      const sitesWord = domains.length === 1 ? "site" : "sites";
-      const sessionsWord =
-        state.sessions.length === 1 ? "session" : "sessions";
-      let delta = "";
-      if (prevTotal > 0) {
-        const change = Math.round(((total - prevTotal) / prevTotal) * 100);
-        if (Math.abs(change) < 2) {
-          delta = ", about the same as the previous period";
-        } else {
-          delta = `, ${change > 0 ? "up" : "down"} ${Math.abs(
-            change
-          )}% from the previous period`;
-        }
-      }
+      // Hook: project the current pace over a year, in waking days (16h each).
+      const yearHours = (perDay * 365) / 3600;
+      const wakingDays = yearHours / 16;
+      const enoughData = series.filter((p) => p.seconds > 0).length >= 5;
+      const top = domains[0];
+      const topShare = top ? top.seconds / total : 0;
+      const change = prevTotal > 0 ? Math.round(((total - prevTotal) / prevTotal) * 100) : null;
+      const approx = estimated > 0 ? "~" : "";
 
-      const timePhrase =
-        measured > 0 && estimated > 0
-          ? `<span class="figure">${escapeHtml(
-              formatDuration(measured)
-            )}</span> measured and <span class="figure">${escapeHtml(
-              formatDuration(estimated)
-            )}</span> estimated`
-          : estimated > 0
-          ? `about <span class="figure">${escapeHtml(
-              formatDuration(estimated)
-            )}</span> estimated from Chrome history`
-          : `<span class="figure">${escapeHtml(formatDuration(measured))}</span>`;
+      const hero = enoughData
+        ? `<div class="hook-num">${approx}${Math.round(wakingDays)}<span>waking days</span></div>
+           <p class="hook-line">of the next year are on course to go to your browser, <em>at today's pace.</em></p>`
+        : `<div class="hook-num">${approx}${escapeHtml(formatDuration(total))}</div>
+           <p class="hook-line">of browsing so far. Give it a few days and I'll show where a year of this adds up.</p>`;
 
-      lede.innerHTML = `
-        <p class="lede-line">You spent ${timePhrase} across <span class="figure">${domains.length}</span> ${sitesWord} in <span class="figure">${
-          state.sessions.length
-        }</span> ${sessionsWord} \u2014 about <span class="figure">${escapeHtml(
-          formatDuration(perDay)
-        )}</span> a day${delta}.</p>
-        <p class="lede-meta">${escapeHtml(ledeSpan())}</p>
-      `;
+      const stats = [
+        [formatDuration(perDay), "a day"],
+        top ? [`${Math.round(topShare * 100)}%`, `on ${top.domain}`] : null,
+        change != null && Math.abs(change) >= 2
+          ? [`${change > 0 ? "+" : "−"}${Math.abs(change)}%`, "vs previous period"]
+          : null
+      ].filter(Boolean);
+
+      lede.innerHTML = `<div class="hook">${hero}</div>
+        <div class="hook-stats">${stats
+          .map(([v, l]) => `<div><b>${escapeHtml(v)}</b><span>${escapeHtml(l)}</span></div>`)
+          .join("")}</div>
+        <p class="lede-meta">${escapeHtml(ledeSpan())}</p>`;
     }
   }
+
+
+  if (lede) lede.hidden = !lede.textContent.trim();
 
   $("#top-sites-total").textContent = `${domains.length} site${
     domains.length === 1 ? "" : "s"
@@ -781,247 +717,82 @@ function renderOverview() {
         busiest.seconds
       )}`
     : "";
-  renderColumns(
+  renderLineChart(
     $("#overview-trend"),
-    series.map((point) => ({
-      label: formatDateShort(point.date),
-      value: point.seconds,
-      title: `${formatDateShort(point.date)} \u2014 ${formatDuration(
-        point.seconds
-      )}${point.estimatedSeconds ? " (includes estimated)" : ""}`
-    })),
-    { emptyText: "No activity yet.", maxLabels: 15 }
+    series.map((point) => ({ date: point.date, value: point.seconds })),
+    { smooth: series.length > 30 ? 7 : 3 }
+  );
+
+  const byCat = new Map();
+  for (const entry of domains) {
+    const id = categorize(entry.domain);
+    byCat.set(id, (byCat.get(id) || 0) + entry.seconds);
+  }
+  renderDonut(
+    $("#overview-categories"),
+    [...byCat.entries()]
+      .map(([id, value]) => ({ label: categoryMeta(id).label, color: categoryMeta(id).color, value }))
+      .sort((a, b) => b.value - a.value),
+    { centerValue: formatDuration(total), centerLabel: "total" }
   );
 }
 
 function renderSites() {
   const domains = aggregateByDomain(state.daily);
-  const total = sum(domains, (entry) => entry.seconds) || 1;
+  const grand = sum(domains, (e) => e.seconds) || 1;
   const filter = state.siteFilter.trim().toLowerCase();
-  const filtered = (
-    filter
-      ? domains.filter((entry) => entry.domain.includes(filter))
-      : domains
-  ).sort((a, b) =>
-    state.siteSort === "visits" ? b.visits - a.visits : b.seconds - a.seconds
-  );
-  const body = $("#sites-body");
+  const target = $("#sites-groups");
 
-  if (filtered.length === 0) {
-    body.innerHTML = `<tr><td colspan="6" class="empty">No sites ${
-      filter ? "match this filter" : "in this range"
-    }.</td></tr>`;
+  const groups = new Map();
+  for (const entry of domains) {
+    if (filter && !entry.domain.includes(filter)) continue;
+    const id = categorize(entry.domain);
+    let g = groups.get(id);
+    if (!g) groups.set(id, (g = { meta: categoryMeta(id), seconds: 0, visits: 0, sites: [] }));
+    g.seconds += entry.seconds;
+    g.visits += entry.visits;
+    g.sites.push(entry);
+  }
+  if (!groups.size) {
+    target.innerHTML = `<p class="empty">No sites ${filter ? "match this filter" : "in this range"}.</p>`;
     return;
   }
 
-  body.innerHTML = filtered
-    .map((entry) => {
-      const timeCell =
-        entry.measuredSeconds > 0 && entry.estimatedSeconds > 0
-          ? `<div>${formatDuration(entry.seconds)}</div><div class="time-split">${formatDuration(
-              entry.measuredSeconds
-            )} live \u00b7 ${formatDuration(entry.estimatedSeconds)} est.</div>`
-          : entry.estimatedSeconds > 0
-          ? `~${formatDuration(entry.seconds)}`
-          : formatDuration(entry.seconds);
-      const visitsTitle =
-        entry.estimatedSeconds > 0
-          ? `${entry.liveVisits} live, ${entry.historyVisits} history`
-          : `${entry.visits} visits`;
-      return `
-      <tr class="site-row" data-domain="${escapeHtml(entry.domain)}">
-        <td><span class="site-name">${escapeHtml(entry.domain)}</span></td>
-        <td class="num">${timeCell}</td>
-        <td>
-          <div class="share">
-            <div class="share-track"><div class="share-fill" style="width:${Math.max(
-              1,
-              (entry.seconds / total) * 100
-            )}%"></div></div>
-            <span class="muted num">${formatPercent(entry.seconds, total)}</span>
-          </div>
-        </td>
-        <td class="num" title="${escapeHtml(visitsTitle)}">${entry.visits}</td>
-        <td class="num">${
-          entry.visits
-            ? formatDuration(entry.seconds / entry.visits)
-            : "\u2014"
-        }</td>
-        <td class="muted num">${
-          entry.lastSeen ? formatDateTime(entry.lastSeen) : "\u2014"
-        }</td>
-      </tr>`;
+  const byVisits = state.siteSort === "visits";
+  const ordered = [...groups.values()].sort((a, b) => b.seconds - a.seconds);
+  target.innerHTML = ordered
+    .map((g, gi) => {
+      g.sites.sort((a, b) => (byVisits ? b.visits - a.visits : b.seconds - a.seconds));
+      const rows = g.sites
+        .map((e, i) => {
+          const time = e.estimatedSeconds > 0 && e.measuredSeconds <= 0 ? `~${formatDuration(e.seconds)}` : formatDuration(e.seconds);
+          return `<li class="site-row" data-domain="${escapeHtml(e.domain)}"${i >= 6 && !filter ? " data-extra hidden" : ""}>
+            <span class="site-name">${escapeHtml(e.domain)}</span>
+            <span class="muted num">${e.visits} visit${e.visits === 1 ? "" : "s"}</span>
+            <span class="num">${time}</span></li>`;
+        })
+        .join("");
+      const more = g.sites.length > 6 && !filter
+        ? `<li class="site-more"><button type="button" class="text-link" data-expand>Show ${g.sites.length - 6} more</button></li>`
+        : "";
+      return `<details class="site-group"${gi < 3 || filter ? " open" : ""}>
+        <summary><span class="swatch-dot" style="background:${g.meta.color}"></span>
+          <span class="group-name">${escapeHtml(g.meta.label)}</span>
+          <span class="group-meta">${g.sites.length} site${g.sites.length === 1 ? "" : "s"} · ${formatDuration(g.seconds)} · ${Math.round((g.seconds / grand) * 100)}%</span>
+          <span class="group-bar"><span style="width:${Math.max(2, (g.seconds / grand) * 100)}%;background:${g.meta.color}"></span></span>
+        </summary><ul class="site-list">${rows}${more}</ul></details>`;
     })
     .join("");
 }
 
 function renderRhythm() {
-  const total = sum(state.daily, (row) => row.seconds || 0);
-  const matrix = heatmapMatrix(state.daily);
-  const ordered = WEEKDAY_ORDER.map((weekday) => matrix[weekday]);
-
-  renderHeatmap($("#heatmap"), ordered, {
-    labels: WEEKDAY_ORDER.map((weekday) => WEEKDAY_LABELS[weekday]),
-    emptyText: "No activity yet."
-  });
-
-  $("#heatmap-legend-scale").innerHTML = [0.05, 0.25, 0.5, 0.75, 1]
-    .map(
-      (ratio) =>
-        `<span class="heatmap-legend-swatch" style="background:${heatColor(
-          ratio
-        )}"></span>`
-    )
-    .join("");
-
-  const facts = $("#rhythm-facts");
-  if (!total) {
-    facts.innerHTML = "";
-    return;
-  }
-
-  const weekday = weekdayTotals(state.daily);
-  const hours = hourTotals(state.daily);
-  const weekend = weekday[0] + weekday[6];
-  const late =
-    hours.slice(22).reduce((a, b) => a + b, 0) +
-    hours.slice(0, 6).reduce((a, b) => a + b, 0);
-  const stretch = busiestWindow(hours, 3);
-  const windowLabel = `${String(stretch.start).padStart(2, "0")}:00\u2013${String(
-    stretch.end
-  ).padStart(2, "0")}:00`;
-
-  const rows = [
-    [
-      "Peak window",
-      windowLabel,
-      `${formatPercent(stretch.value, total)} of time`
-    ],
-    ["Weekend", formatPercent(weekend, total), formatDuration(weekend)],
-    ["Late night", formatPercent(late, total), formatDuration(late)]
-  ];
-
-  facts.innerHTML = rows
-    .map(
-      ([label, primary, secondary]) =>
-        `<div class="fact"><dt>${label}</dt><dd>${primary}<span>${secondary}</span></dd></div>`
-    )
-    .join("");
-}
-
-function renderHabits() {
-  const container = $("#habits");
-  const sessions = state.sessions;
-  const measuredSessions = state.liveSessions;
-  const measuredTotal = sum(
-    state.liveDaily,
-    (row) => row.measuredSeconds ?? row.seconds ?? 0
-  );
-
-  if (!sessions.length) {
-    container.innerHTML =
-      '<p class="empty">No sessions in this range yet.</p>';
-    return;
-  }
-
-  const focus = measuredSessions.filter(
-    (session) => (session.seconds || 0) >= 1500
-  );
-  const focusSeconds = sum(focus, (session) => session.seconds || 0);
-  const longest = measuredSessions.length
-    ? Math.max(...measuredSessions.map((session) => session.seconds || 0))
-    : 0;
-  const visits = sum(state.daily, (row) => row.visits || 0);
-  const pagesPerSession = visits / sessions.length;
-  const activeDays = new Set(
-    state.daily
-      .filter((row) => (row.seconds || 0) > 0)
-      .map((row) => row.date)
-  ).size;
-  const rangeDays = dateSeries(state.rangeInfo, state.daily).length;
-  const historyOn = Boolean(state.includeHistory && state.historyMeta);
-
-  const rows = [
-    {
-      label: "Focus blocks",
-      value: `${focus.length} \u00b7 ${formatDuration(focusSeconds)}`,
-      note: focus.length
-        ? `Measured sessions of 25 minutes or more, holding ${formatPercent(
-            focusSeconds,
-            measuredTotal || 1
-          )} of measured time. Longest ${formatDuration(longest)}.${
-            historyOn ? " Imported history is excluded here." : ""
-          }`
-        : `No measured sessions of 25 minutes or more in this range.${
-            historyOn ? " Imported history is excluded here." : ""
-          }`
-    },
-    {
-      label: "Pages per session",
-      value: pagesPerSession.toFixed(1),
-      note: "Average page visits before a break of five minutes or more."
-    },
-    {
-      label: "Active days",
-      value: `${activeDays} of ${rangeDays}`,
-      note: "Days with any browsing in this range."
-    }
-  ];
-
-  container.innerHTML = rows
-    .map(
-      (row) => `<div class="habit">
-        <div class="habit-row">
-          <span class="habit-label">${row.label}</span>
-          <span class="habit-value">${row.value}</span>
-        </div>
-        <p class="habit-note">${row.note}</p>
-      </div>`
-    )
-    .join("");
-}
-
-function renderForecastPanel(forecast, history) {
-  const summary = $("#forecast-summary");
-  const caption = $("#forecast-caption");
-  const chart = $("#forecast-chart");
-
-  if (!forecast || !forecast.points.length) {
-    caption.textContent = "";
-    summary.innerHTML =
-      '<p class="muted">Not enough measured complete days to project yet. Keep browsing for a few days and this will fill in.</p>';
-    renderForecast(chart, history, null);
-    return;
-  }
-
-  const first = forecast.points[0];
-  const dayLabel =
-    first.date === localDateKey(Date.now()) ? "Today" : "Tomorrow";
-  const week = sum(forecast.points, (point) => point.value);
-  const trendWord =
-    forecast.slope > 60
-      ? "rising"
-      : forecast.slope < -60
-      ? "easing"
-      : "steady";
-  caption.textContent = "next 7 days \u00b7 measured days only";
-  summary.innerHTML = `
-    <p class="forecast-summary">${dayLabel} projects to <span class="figure">${formatDuration(
-      first.value
-    )}</span>, most likely between ${formatDuration(
-    first.low
-  )} and ${formatDuration(
-    first.high
-  )}. The coming week looks close to <span class="figure">${formatDuration(
-    week
-  )}</span>.</p>
-    <p class="forecast-trend">Trend ${trendWord} \u00b7 ${
-      history.length
-    } complete days \u00b7 \u00b1${formatDuration(
-    forecast.sigma
-  )} typical error</p>
-  `;
-  renderForecast(chart, history.slice(-21), forecast);
+  const series = dateSeries(state.rangeInfo, state.daily);
+  renderCalendar($("#calendar"), series);
+  const busiest = series.reduce((b, p) => (p.seconds > (b?.seconds || 0) ? p : b), null);
+  $("#calendar-caption").textContent = busiest
+    ? `busiest: ${formatDateShort(busiest.date)} · ${(busiest.seconds / 3600).toFixed(1)} h`
+    : "";
+  renderSleep();
 }
 
 function renderMomentum() {
@@ -1061,16 +832,15 @@ function renderMomentum() {
     .join("");
 }
 
-function renderPatterns() {
-  const history = combinedHistory();
-  const forecast = forecastNext(history, 7);
-  renderForecastPanel(forecast, history);
-  renderHabits();
-  renderMomentum();
-}
-
 function onSitesClick(event) {
-  const row = event.target.closest("tr.site-row");
+  const expand = event.target.closest("[data-expand]");
+  if (expand) {
+    const list = expand.closest("ul");
+    list.querySelectorAll("[data-extra]").forEach((el) => (el.hidden = false));
+    expand.closest("li").remove();
+    return;
+  }
+  const row = event.target.closest(".site-row");
   if (!row) return;
   openSiteDetail(row.dataset.domain);
 }
@@ -1485,21 +1255,35 @@ function rangeForImportDays(days) {
 
 async function onImportHistory() {
   if (state.importing) return;
+  if (!state.historyMeta) {
+    openImportDialog();
+    return;
+  }
   state.importing = true;
   syncHistoryControls();
   const progress = $("#history-progress");
   if (progress) progress.textContent = "Starting import\u2026";
 
   try {
-    const days = Number($("#history-days").value) || 90;
+    const days = Number($("#history-days").value) || 365;
     const stats = await importHistory({
+      mode: "full",
       days,
       settings: state.settings,
       onProgress: (message) => {
         if (progress) progress.textContent = message;
       }
     });
+    if (stats && stats.skipped) {
+      state.importing = false;
+      syncHistoryControls();
+      if (progress) progress.textContent = "";
+      toast("A background sync is already running \u2014 it will finish shortly.");
+      pollSync();
+      return;
+    }
     state.historyMeta = stats;
+    state.insightsStamp = 0;
     state.settings.historyImportDays = days;
     state.settings.includeHistory = true;
     state.includeHistory = true;
@@ -1877,6 +1661,400 @@ async function updateStorageUsage() {
     }
   }
 }
+
+
+// ---------------------------------------------------------------------------
+// Automatic history sync (banner + polling)
+// ---------------------------------------------------------------------------
+
+let pollTimer = null;
+
+function setBanner(text, kind = "info") {
+  const banner = $("#sync-banner");
+  if (!banner) return;
+  if (!text) {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
+  banner.classList.toggle("error", kind === "error");
+  $("#sync-spinner").hidden = kind === "error";
+  $("#sync-text").textContent = text;
+}
+
+async function finishSync(firstRun) {
+  state.syncing = false;
+  state.historyMeta = await getImportStats();
+  state.insightsStamp = 0;
+  if (state.historyMeta && (firstRun || state.settings.includeHistory !== false)) {
+    state.includeHistory = true;
+    state.settings.includeHistory = true;
+    if (firstRun) await saveSettings(state.settings);
+  }
+  if (firstRun && state.historyMeta?.visits > 0 && state.range === "7d") {
+    state.range = "30d";
+    $("#range-select").value = "30d";
+  }
+  syncHistoryControls();
+  renderHistoryPanel();
+  await refresh();
+  setBanner("");
+  if (firstRun && state.historyMeta?.visits > 0) {
+    toast(
+      `Loaded ${state.historyMeta.visits.toLocaleString()} visits from Chrome history · ${state.historyMeta.coveredDays} days`
+    );
+  }
+}
+
+function pollSync(firstRun = !state.historyMeta) {
+  clearTimeout(pollTimer);
+  state.syncing = true;
+  const tick = async () => {
+    const status = await getSyncStatus();
+    const stale = !status || Date.now() - (status.updatedAt || 0) > SYNC_STALE_MS;
+    if (status?.state === "running" && !stale) {
+      setBanner(status.message || "Syncing Chrome history…");
+      pollTimer = setTimeout(tick, 1200);
+      return;
+    }
+    if (status?.state === "error") {
+      state.syncing = false;
+      setBanner(`History sync failed: ${status.message}`, "error");
+      return;
+    }
+    await finishSync(firstRun);
+  };
+  tick();
+}
+
+async function startHistorySync() {
+  if (!historyAvailable()) {
+    setBanner(
+      "FocusStats can't read Chrome history here. Make sure the extension has the “Read your browsing history” permission, then reload.",
+      "error"
+    );
+    return;
+  }
+  const status = await getSyncStatus();
+  if (
+    status?.state === "running" &&
+    Date.now() - (status.updatedAt || 0) < SYNC_STALE_MS
+  ) {
+    pollSync();
+    return;
+  }
+  if (!state.historyMeta) {
+    updateImportCta();
+    return;
+  }
+  const firstRun = false;
+  const fresh =
+    state.historyMeta && Date.now() - (state.historyMeta.at || 0) < 10 * 60000;
+  if (fresh) return;
+
+  state.syncing = true;
+  setBanner(firstRun ? "Reading your Chrome history…" : "Checking for new history…");
+  try {
+    const stats = await importHistory({
+      mode: firstRun ? "full" : "incremental",
+      days: state.settings.historyImportDays || 365,
+      settings: state.settings,
+      onProgress: (message) => setBanner(message)
+    });
+    if (stats?.skipped) {
+      pollSync(firstRun);
+      return;
+    }
+    await finishSync(firstRun);
+  } catch (error) {
+    state.syncing = false;
+    setBanner(`History sync failed: ${error.message}`, "error");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Import consent dialog
+// ---------------------------------------------------------------------------
+
+function updateImportCta() {
+  const cta = $("#import-cta");
+  if (cta) cta.hidden = Boolean(state.historyMeta) || state.syncing || state.importing;
+}
+
+function openImportDialog() {
+  if (state.importing || state.syncing) return;
+  $("#modal-content").innerHTML = `
+    <div class="import-dialog">
+      <h2>Import your browsing history?</h2>
+      <p class="lead">Chrome already keeps a record of the sites you have visited. FocusStats can read it so your stats start with your past months, not from zero.</p>
+      <ul class="import-points">
+        <li><b>What we read</b>Page addresses, titles and visit times from Chrome history. Nothing else.</li>
+        <li><b>Why</b>To show when and how much you browse, and spot your habits.</li>
+        <li><b>Where it goes</b>Nowhere. It stays on this computer. Nothing is uploaded or shared.</li>
+        <li><b>Your control</b>Remove it any time in Settings &amp; data.</li>
+      </ul>
+      <p class="muted small">Chrome doesn't record time spent on a page, so past time is estimated and marked with ~.</p>
+      <p class="muted" id="import-progress" aria-live="polite"></p>
+      <div class="dialog-actions">
+        <button type="button" data-close-modal id="import-cancel">Not now</button>
+        <button type="button" class="primary" id="import-go">Import history</button>
+      </div>
+    </div>`;
+  $("#modal-root").hidden = false;
+  $("#import-go").addEventListener("click", runDialogImport);
+  $("#import-go").focus();
+}
+
+async function runDialogImport() {
+  const go = $("#import-go");
+  const progress = $("#import-progress");
+  go.disabled = true;
+  go.textContent = "Importing…";
+  $("#import-cancel").hidden = true;
+  state.importing = true;
+  updateImportCta();
+  try {
+    const stats = await importHistory({
+      mode: "full",
+      days: 365,
+      settings: state.settings,
+      onProgress: (m) => {
+        progress.textContent = m;
+      }
+    });
+    state.importing = false;
+    if (stats?.skipped) {
+      progress.textContent = "A sync is already running. It will finish shortly.";
+      closeModal();
+      pollSync(true);
+      return;
+    }
+    closeModal();
+    await finishSync(true);
+  } catch (error) {
+    state.importing = false;
+    go.disabled = false;
+    go.textContent = "Try again";
+    $("#import-cancel").hidden = false;
+    progress.textContent = `Import failed: ${error.message}`;
+    updateImportCta();
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// Insights data + rendering
+// ---------------------------------------------------------------------------
+
+const INSIGHT_LOOKBACK_DAYS = 180;
+let insightsLoading = null;
+
+async function loadInsightData() {
+  const useHistory = Boolean(state.includeHistory && state.historyMeta);
+  const cutoffMs = startOfDay(Date.now()) - INSIGHT_LOOKBACK_DAYS * 86400000;
+  const cutoffKey = localDateKey(cutoffMs);
+  const [liveDaily, histDaily, liveSessions, histSessions, liveVisits, histVisits] =
+    await Promise.all([
+      getAllDaily(),
+      useHistory ? getAllHistoryDaily() : [],
+      dbGetAllSessions(),
+      useHistory ? getAllHistorySessions() : [],
+      getAllVisits(),
+      useHistory ? dbGetAllHistoryVisits() : []
+    ]);
+  const inRange = (v) => (v.startedAt || 0) >= cutoffMs;
+  const daily = mergeDailyRows({
+    liveRows: liveDaily.filter((r) => r.date >= cutoffKey),
+    historyRows: histDaily.filter((r) => r.date >= cutoffKey),
+    includeHistory: useHistory
+  });
+  const sessions = mergeSessionLists({
+    liveSessions: liveSessions.filter(inRange),
+    historySessions: histSessions.filter(inRange),
+    includeHistory: useHistory
+  });
+  const visits = mergeVisitLists({
+    liveVisits: liveVisits.filter(inRange),
+    historyVisits: histVisits.filter(inRange),
+    includeHistory: useHistory
+  });
+  const total = sum(daily, (r) => r.seconds || 0) || 1;
+  const estimatedShare = sum(daily, (r) => r.estimatedSeconds || 0) / total;
+  state.allDaily = daily;
+  state.insights = buildInsights({ daily, sessions, visits, estimatedShare });
+  state.insightsStamp = Date.now();
+}
+
+async function renderInsightViews() {
+  if (!state.insights || Date.now() - state.insightsStamp > 60000) {
+    insightsLoading ||= loadInsightData().finally(() => {
+      insightsLoading = null;
+    });
+    try {
+      await insightsLoading;
+    } catch (error) {
+      console.error(error);
+      return;
+    }
+  }
+  if (state.view === "insights") renderInsights();
+  if (state.view === "habits") renderHabits();
+  if (state.view === "rhythm") renderSleep();
+}
+
+function renderSleep() {
+  const ins = state.insights;
+  if (!ins) return;
+  renderSleepChart($("#rhythm-sleep"), ins.nights);
+  $("#sleep-caption").textContent = ins.sleep
+    ? `typically ${clockLabel(ins.sleep.medianBed)} → ${clockLabel(ins.sleep.medianWake)} · ${ins.sleep.medianHours.toFixed(1)}h`
+    : "";
+}
+
+function scoreBand(score, labels) {
+  if (!Number.isFinite(score)) return "Not enough data yet";
+  return score >= 70 ? labels[0] : score >= 40 ? labels[1] : labels[2];
+}
+
+function renderInsights() {
+  const ins = state.insights;
+  if (!ins) return;
+  const { scores, meta } = ins;
+
+  const estPct = Math.round((meta.estimatedShare || 0) * 100);
+  $("#insights-basis").textContent =
+    `Your last ${meta.days} days · ${meta.confidence} confidence` +
+    (estPct > 0 ? ` · ${estPct}% of time estimated from Chrome history` : "");
+
+  const ss = scores.sessions;
+  const load = scores.load;
+  const loadChange = load && load.baseline ? Math.round(((load.recent - load.baseline) / load.baseline) * 100) : null;
+
+  // Share of days that look like a normal day for this person.
+  const actives = ins.completeSeries.filter((p) => p.seconds > 0).map((p) => p.seconds).sort((x, y) => x - y);
+  const med = actives.length ? actives[Math.floor(actives.length / 2)] : 0;
+  const typical = actives.length >= 7 ? actives.filter((v) => v >= med * 0.7 && v <= med * 1.3).length / actives.length : null;
+
+  const rings = [
+    {
+      label: "Unbroken focus",
+      fraction: ss.count ? ss.deepShare : null,
+      center: `${Math.round((ss.deepShare || 0) * 100)}%`,
+      text: "of your browsing happens in 20+ minute stretches without a break. Higher means less jumping around."
+    },
+    {
+      label: "Time on purpose",
+      fraction: scores.purposeful + scores.leisure > 0 ? scores.purposeful : null,
+      center: `${Math.round((scores.purposeful || 0) * 100)}%`,
+      text: "of your time goes to work, coding, learning and AI sites. The rest is leisure and everything else."
+    },
+    {
+      label: "Steady days",
+      fraction: typical,
+      center: `${Math.round((typical || 0) * 100)}%`,
+      text: "of your days look like a normal day for you. Lower means your usage swings a lot."
+    }
+  ];
+  $("#score-row").innerHTML = rings.map((_, i) => `<div class="ring-item" id="ring-${i}"></div>`).join("");
+  rings.forEach((r, i) => renderRing($(`#ring-${i}`), r.fraction, r));
+
+  if (load && loadChange != null) {
+    $("#insights-basis").textContent =
+      `This week: ${formatDuration(load.recent)} a day, ${loadChange === 0 ? "the same as usual" : `${Math.abs(loadChange)}% ${loadChange > 0 ? "more" : "less"} than usual`} \u00b7 ` +
+      $("#insights-basis").textContent;
+  }
+
+  // Feed: 5 up front, a few more on demand, at most 2 per kind so it stays varied.
+  const perKind = {};
+  const ranked = ins.cards
+    .filter((c) => (perKind[c.kind] = (perKind[c.kind] || 0) + 1) <= 1)
+    .slice(0, 10);
+  const articleHtml = (c, extra) => `<article class="insight ${escapeHtml(c.tone || "info")}"${extra ? " data-extra hidden" : ""}>
+      <h3>${escapeHtml(c.title)}</h3><p>${escapeHtml(c.body)}</p>
+      <span class="tag">${c.reliability === "timing" ? "From visit timestamps" : "Uses estimated time"}</span></article>`;
+  $("#insight-feed").innerHTML = ranked.length
+    ? ranked.map((c, i) => articleHtml(c, i >= 5)).join("")
+    : '<p class="empty">Browse a little more — insights appear once there are a few days of data.</p>';
+  const more = $("#insight-more");
+  more.hidden = ranked.length <= 5;
+  more.dataset.open = "0";
+  more.textContent = `Show ${ranked.length - 5} more`;
+  more.onclick = () => {
+    const open = more.dataset.open !== "1";
+    $$("#insight-feed [data-extra]").forEach((el) => (el.hidden = !open));
+    more.dataset.open = open ? "1" : "0";
+    more.textContent = open ? "Show fewer" : `Show ${ranked.length - 5} more`;
+  };
+
+  // Forecast: one sentence + chart.
+  const fc = ins.forecast;
+  const history = ins.completeSeries.slice(-28);
+  const summary = $("#forecast-summary");
+  if (!fc) {
+    $("#forecast-caption").textContent = "";
+    summary.innerHTML = '<p class="muted">Needs at least a week of complete days to project.</p>';
+    renderForecast($("#forecast-chart"), history, null);
+  } else {
+    const week = sum(fc.points, (p) => p.value);
+    const last = sum(history.slice(-7), (p) => p.seconds);
+    $("#forecast-caption").textContent = "next 7 days";
+    summary.innerHTML = `<p class="forecast-summary">Next week looks like <span class="figure">${formatDuration(week)}</span>${
+      last > 0
+        ? ` (${week >= last ? "up" : "down"} ${Math.abs(Math.round(((week - last) / last) * 100))}% on last week)`
+        : ""
+    }.</p>`;
+    renderForecast($("#forecast-chart"), history, fc);
+  }
+}
+
+function listOrEmpty(items, empty) {
+  return items.length ? `<ul class="mini-list">${items.join("")}</ul>` : `<p class="empty">${empty}</p>`;
+}
+
+function renderHabits() {
+  const ins = state.insights;
+  if (!ins) return;
+
+  // Routines: fixed-time habits first, then time-of-day sites, no repeats.
+  const seen = new Set();
+  const routines = [];
+  for (const h of ins.habits) {
+    seen.add(h.domain);
+    routines.push(
+      `<li><span>${escapeHtml(h.domain)}</span><span class="sub">${hourLabel(h.startHour)}–${hourLabel(h.endHour)} · ${Math.round(h.coverage * 100)}% of days</span></li>`
+    );
+  }
+  for (const p of ins.personas) {
+    if (seen.has(p.domain)) continue;
+    routines.push(
+      `<li><span>${escapeHtml(p.domain)}</span><span class="sub">${Math.round(p.share * 100)}% between ${hourLabel(p.startHour)}–${hourLabel(p.endHour)}</span></li>`
+    );
+  }
+  $("#habit-loops").innerHTML = listOrEmpty(routines.slice(0, 5), "No fixed routines yet — needs a few weeks of data.");
+
+  $("#chains").innerHTML = listOrEmpty(
+    ins.transitions.slice(0, 4).map(
+      (t) =>
+        `<li><span>${escapeHtml(t.from)} → ${escapeHtml(t.to)}</span><span class="sub">${Math.round(t.prob * 100)}% of the time</span></li>`
+    ),
+    "No strong chains found yet."
+  );
+
+  const ss = ins.scores.sessions;
+  $("#session-caption").textContent = ss.count ? `typical ${formatDuration(ss.median)}` : "";
+  $("#rabbit").innerHTML = listOrEmpty(
+    [...ss.rabbit]
+      .sort((a, b) => b.seconds - a.seconds)
+      .slice(0, 4)
+      .map(
+        (r) =>
+          `<li><span>${escapeHtml(r.domain || "mixed")}</span><span class="sub">${formatDuration(r.seconds)} · ${escapeHtml(formatDateTime(r.startedAt))}</span></li>`
+      ),
+    "No marathon sessions — you tend to surface regularly."
+  );
+  renderMomentum();
+}
+
 
 let toastTimer = null;
 

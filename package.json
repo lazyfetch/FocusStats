@@ -1,10 +1,11 @@
 {
   "name": "focusstats",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "Local-only Chrome browsing analytics extension.",
   "scripts": {
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "package": "mkdir -p dist && rm -f dist/focusstats.zip && zip -rq dist/focusstats.zip manifest.json background dashboard shared icons -x '*.DS_Store'"
   }
 }
