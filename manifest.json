@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "FocusStats",
+  "version": "0.1.0",
+  "description": "Private, local-only browsing analytics: time per site, sessions, and activity by hour and weekday.",
+  "permissions": [
+    "tabs",
+    "idle",
+    "alarms",
+    "unlimitedStorage",
+    "history"
+  ],
+  "background": {
+    "service_worker": "background/service-worker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Open FocusStats",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

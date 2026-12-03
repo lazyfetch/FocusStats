@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FocusStats</title>
+    <link rel="icon" href="../icons/icon48.png" />
+    <link rel="stylesheet" href="dashboard.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="masthead">
+        <div class="masthead-inner">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">F</span>
+            <div class="brand-text">
+              <span class="wordmark">FocusStats</span>
+              <span class="tagline">A local ledger of where the hours went</span>
+            </div>
+          </div>
+          <div class="masthead-meta">
+            <span class="meta-line">Local only</span>
+            <span class="meta-line">No network requests</span>
+          </div>
+        </div>
+      </header>
+
+      <nav class="nav" aria-label="Dashboard sections">
+        <div class="nav-inner">
+          <button
+            type="button"
+            data-view="overview"
+            class="active"
+            aria-current="page"
+          >
+            <span class="nav-index">01</span>
+            <span class="nav-label">Overview</span>
+          </button>
+          <button type="button" data-view="sites">
+            <span class="nav-index">02</span>
+            <span class="nav-label">Sites</span>
+          </button>
+          <button type="button" data-view="rhythm">
+            <span class="nav-index">03</span>
+            <span class="nav-label">Rhythm</span>
+          </button>
+          <button type="button" data-view="patterns">
+            <span class="nav-index">04</span>
+            <span class="nav-label">Patterns</span>
+          </button>
+          <button type="button" data-view="settings">
+            <span class="nav-index">05</span>
+            <span class="nav-label">Settings &amp; data</span>
+          </button>
+        </div>
+      </nav>
+
+      <main class="main">
+        <header class="page-head">
+          <div class="page-heading">
+            <p class="kicker" id="view-kicker">01 — Overview</p>
+            <h1 id="view-title">Overview</h1>
+            <p class="subtitle" id="view-subtitle">Loading your local data…</p>
+            <p class="provenance" id="provenance" hidden></p>
+          </div>
+
+          <div class="range-controls">
+            <label class="history-toggle" id="history-toggle-wrap" hidden>
+              <input type="checkbox" id="include-history" />
+              <span>Include history</span>
+            </label>
+            <span class="control-label">Range</span>
+            <span class="select-wrap">
+              <select id="range-select" aria-label="Date range">
+                <option value="today">Today</option>
+                <option value="yesterday">Yesterday</option>
+                <option value="7d" selected>Last 7 days</option>
+                <option value="30d">Last 30 days</option>
+                <option value="90d">Last 90 days</option>
+                <option value="365d">Last 365 days</option>
+                <option value="week">This week</option>
+                <option value="all">All time</option>
+                <option value="custom">Custom range</option>
+              </select>
+            </span>
+            <div class="custom-range" id="custom-range" hidden>
+              <input type="date" id="custom-start" aria-label="Start date" />
+              <span class="muted">to</span>
+              <input type="date" id="custom-end" aria-label="End date" />
+            </div>
+            <button type="button" id="refresh-btn">Refresh</button>
+          </div>
+        </header>
+
+        <section id="view-overview" class="view">
+          <div class="lede" id="overview-lede"></div>
+
+          <div class="panel-grid">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Top sites</h2>
+                <span class="muted" id="top-sites-total"></span>
+              </div>
+              <div id="overview-top-sites" class="bars"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Daily trend</h2>
+                <span class="muted" id="overview-trend-caption"></span>
+              </div>
+              <div id="overview-trend" class="chart"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-sites" class="view" hidden>
+            <div class="panel">
+              <div class="panel-head">
+                <h2>All sites</h2>
+                <div class="panel-tools">
+                  <label class="sort-control">
+                    <span class="control-label">Sort</span>
+                    <select id="site-sort" aria-label="Sort sites">
+                      <option value="time">Time</option>
+                      <option value="visits">Visits</option>
+                    </select>
+                  </label>
+                  <input
+                    type="search"
+                    id="site-search"
+                    placeholder="Filter sites…"
+                    aria-label="Filter sites"
+                  />
+                </div>
+              </div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>Site</th>
+                    <th>Time</th>
+                    <th>Share</th>
+                    <th>Visits</th>
+                    <th>Per visit</th>
+                    <th>Last seen</th>
+                  </tr>
+                </thead>
+                <tbody id="sites-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-rhythm" class="view" hidden>
+          <div class="panel">
+            <div class="panel-head">
+              <h2>When you browse</h2>
+              <span class="muted">Total time by weekday and hour</span>
+            </div>
+            <div id="heatmap" class="heatmap"></div>
+            <div class="heatmap-legend">
+              <span>Less</span>
+              <div id="heatmap-legend-scale" class="heatmap-legend-scale"></div>
+              <span>More</span>
+            </div>
+            <dl class="facts facts-inline" id="rhythm-facts"></dl>
+          </div>
+        </section>
+
+        <section id="view-patterns" class="view" hidden>
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Projection</h2>
+              <span class="muted" id="forecast-caption"></span>
+            </div>
+            <div id="forecast-summary" class="forecast-summary"></div>
+            <div id="forecast-chart" class="forecast-chart"></div>
+          </div>
+
+          <div class="panel-grid">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>How you browse</h2>
+                <span class="muted">Sessions in this range</span>
+              </div>
+              <div class="habits" id="habits"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Site momentum</h2>
+                <span class="muted" id="momentum-caption"></span>
+              </div>
+              <div id="momentum" class="momentum"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-settings" class="view" hidden>
+          <div class="panel-grid">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Tracking</h2>
+              </div>
+              <form id="settings-form" class="form">
+                <label class="switch-row">
+                  <span>Pause tracking</span>
+                  <input type="checkbox" id="setting-paused" />
+                </label>
+                <label>
+                  Idle threshold (seconds)
+                  <input type="number" id="setting-idle" min="15" step="15" />
+                </label>
+                <label>
+                  Session gap (minutes)
+                  <input type="number" id="setting-gap" min="1" step="1" />
+                </label>
+                <label>
+                  Excluded domains (one per line)
+                  <textarea
+                    id="setting-excluded"
+                    rows="4"
+                    placeholder="example.com"
+                  ></textarea>
+                </label>
+                <label>
+                  Keep raw visits for (days, 0 = forever)
+                  <input type="number" id="setting-retention" min="0" step="1" />
+                </label>
+                <div class="form-actions">
+                  <button type="submit" class="primary">Save settings</button>
+                  <span class="muted" id="settings-status"></span>
+                </div>
+              </form>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Data</h2>
+              </div>
+              <div class="data-actions">
+                <button type="button" id="export-json">Export JSON</button>
+                <button type="button" id="restore-json">Restore JSON</button>
+                <button type="button" id="export-visits-csv">Visits CSV</button>
+                <button type="button" id="export-daily-csv">Daily CSV</button>
+              </div>
+              <input
+                type="file"
+                id="restore-file"
+                accept="application/json,.json"
+                hidden
+              />
+              <p class="muted" id="storage-usage"></p>
+              <p class="muted" id="data-summary"></p>
+              <div class="danger-zone">
+                <button type="button" id="clear-raw" class="danger">
+                  Clear visits &amp; sessions
+                </button>
+                <button type="button" id="clear-all" class="danger">
+                  Clear all data
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel" id="history-panel">
+            <div class="panel-head">
+              <h2>Chrome history</h2>
+              <span class="muted" id="history-status"></span>
+            </div>
+            <p class="muted prose">
+              Import past Chrome history to estimate earlier browsing. Chrome
+              does not record time on page, so imported time is estimated in
+              three ranges and kept separate from measured time. After import,
+              the dashboard switches to the imported window so the new data is
+              visible.
+            </p>
+            <div class="history-controls">
+              <label>
+                Import window
+                <select id="history-days" aria-label="History import window">
+                  <option value="30">Last 30 days</option>
+                  <option value="90" selected>Last 90 days</option>
+                  <option value="365">Last 365 days</option>
+                </select>
+              </label>
+              <button type="button" id="history-import" class="primary">
+                Import history
+              </button>
+              <button type="button" id="history-clear" class="danger" hidden>
+                Remove imported history
+              </button>
+            </div>
+            <p class="muted" id="history-progress"></p>
+            <dl class="history-stats" id="history-stats"></dl>
+          </div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Privacy</h2>
+            </div>
+            <p class="muted prose">
+              FocusStats stores everything in this browser's local IndexedDB.
+              It makes no network requests, uses no content scripts, and never
+              sends data anywhere. Removing the extension deletes its data.
+            </p>
+          </div>
+        </section>
+      </main>
+
+      <footer class="colophon">
+        <span>FocusStats</span>
+        <span>A local browsing ledger</span>
+        <span>Data never leaves this browser</span>
+      </footer>
+    </div>
+
+    <div id="modal-root" class="modal-backdrop" hidden>
+      <div class="modal" role="dialog" aria-modal="true">
+        <div id="modal-content"></div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" hidden></div>
+
+    <script type="module" src="dashboard.js"></script>
+  </body>
+</html>
